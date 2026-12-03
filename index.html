@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 IoT Dashboard - 6 Nodes</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+:root{font-family:Arial,sans-serif;color:#eaf1ff;background:#0b1220}*{box-sizing:border-box}
+body{margin:0;padding:24px;background:linear-gradient(135deg,#0b1220,#14243b);min-height:100vh}
+header,.panel,.node{background:#142238;border:1px solid #29415f;border-radius:16px;padding:18px}
+header{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
+h1{font-size:24px;margin:0 0 6px}.muted{color:#9eb1ca;font-size:13px}
+.status{padding:8px 12px;border-radius:20px;background:#572b32;color:#ffc6c6;font-weight:bold}
+.status.on{background:#164b3a;color:#a8f5d2}
+.panel{margin-bottom:18px}.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+input,button{padding:11px;border-radius:9px;border:1px solid #405a79;background:#0d192a;color:#fff}
+input{min-width:190px}button{cursor:pointer;background:#1769aa;border:0;font-weight:bold}button.secondary{background:#40536d}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.node h2{font-size:17px;margin:0 0 8px}.node .state{font-size:12px;color:#ffca7a;margin-bottom:12px}
+.value{font-size:27px;font-weight:bold;margin:10px 0}.unit{font-size:13px;color:#9eb1ca}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.field{background:#0d192a;border-radius:9px;padding:9px;font-size:13px}.field b{display:block;margin-top:5px;font-size:16px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.actions input{width:110px;min-width:0}
+pre{white-space:pre-wrap;word-break:break-word;max-height:180px;overflow:auto;color:#b9d2f2;font-size:12px}
+@media(max-width:600px){body{padding:12px}h1{font-size:20px}}
+</style></head>
+<body>
+<header><div><h1>Giám sát & Điều khiển IoT – 6 ESP32</h1><div class="muted">MQTT · Nhiệt độ · Cảm biến · Điều khiển ngưỡng</div></div><span id="status" class="status">Đang ngắt kết nối</span></header>
+<section class="panel">
+ <div class="controls">
+  <label>MQTT Broker<br><input id="broker" value="wss://broker.emqx.io:8084/mqtt" style="width:300px"></label>
+  <label>Client ID<br><input id="clientId" readonly></label>
+  <button onclick="connectMqtt()">Kết nối MQTT</button><button class="secondary" onclick="disconnectMqtt()">Ngắt kết nối</button>
+ </div>
+ <p class="muted">ESP32 dùng MQTT TCP cổng 1883; trình duyệt dùng WebSocket bảo mật WSS cổng 8084.</p>
+</section>
+<section class="grid" id="nodes"></section>
+<section class="panel"><h2>Nhật ký MQTT</h2><pre id="log">Chưa có sự kiện.</pre></section>
+<script>
+const prefix='vn8410k';
+const configs=[
+ {id:1,name:'ESP32 Node 1 – MQ-2',main:'mq2_adc',unit:'ADC',extra:[['Ngưỡng','threshold'],['Cảnh báo','alarm'],['Quạt','fan_on']]},
+ {id:2,name:'ESP32 Node 2 – DHT22',main:'temperature_c',unit:'°C',extra:[['Độ ẩm','humidity_pct'],['Ngưỡng','threshold']]},
+ {id:3,name:'ESP32 Node 3 – HC-SR04',main:'distance_cm',unit:'cm',extra:[['Mực nước','water_cm'],['Mức nước','water_percent'],['Cảnh báo','alarm']]},
+ {id:4,name:'ESP32 Node 4 – DS18B20',main:'water_temp_c',unit:'°C',extra:[['Ngưỡng','threshold']]},
+ {id:5,name:'ESP32 Node 5 – BMP280',main:'pressure_hpa',unit:'hPa',extra:[['Nhiệt độ','bmp_temperature_c'],['Ngưỡng','threshold']]},
+ {id:6,name:'ESP32 Node 6 – LDR',main:'light_adc',unit:'ADC',extra:[['Ngưỡng','threshold']]}
+];
+let client=null,latest={};
+const $=id=>document.getElementById(id);
+function log(s){$('log').textContent=new Date().toLocaleTimeString()+' '+s+'\n'+$('log').textContent.slice(0,5000)}
+function setStatus(ok,s){$('status').textContent=s;$('status').classList.toggle('on',ok)}
+function display(v){if(v===undefined||v===null)return '--';if(typeof v==='boolean')return v?'Có':'Không';return v}
+function render(){
+ $('nodes').innerHTML=configs.map(c=>{let d=latest[c.id]||{};return `<article class="node"><h2>${c.name}</h2><div class="state">${d._seen?'Đã nhận dữ liệu':'Chưa nhận dữ liệu'}</div><div class="value">${display(d[c.main])} <span class="unit">${c.unit}</span></div><div class="fields">${c.extra.map(([label,key])=>`<div class="field">${label}<b>${display(d[key])}</b></div>`).join('')}</div><div class="actions"><input id="threshold${c.id}" type="number" placeholder="Ngưỡng mới"><button onclick="sendThreshold(${c.id})">Gửi ngưỡng</button></div><div class="muted">Topic: ${prefix}/node${c.id}/data</div></article>`}).join('');
+}
+function connectMqtt(){
+ if(typeof mqtt==='undefined'){log('Không tải được thư viện MQTT.js. Kiểm tra Internet hoặc chặn CDN.');return}
+ if(client)client.end(true);
+ const url=$('broker').value.trim();
+ client=mqtt.connect(url,{clientId:'web_'+Math.random().toString(16).slice(2,12),clean:true,connectTimeout:10000,reconnectPeriod:3000});
+ client.on('connect',()=>{setStatus(true,'Đã kết nối MQTT');log('Kết nối thành công: '+url);client.subscribe(prefix+'/+/data',{qos:0},e=>{if(e)log('Lỗi subscribe: '+e.message);else log('Đã đăng ký '+prefix+'/+/data')})});
+ client.on('reconnect',()=>{setStatus(false,'Đang kết nối lại');log('Đang thử kết nối lại')});
+ client.on('close',()=>setStatus(false,'Mất kết nối'));
+ client.on('offline',()=>{setStatus(false,'Ngoại tuyến');log('MQTT offline')});
+ client.on('error',e=>{setStatus(false,'Lỗi MQTT');log('MQTT error: '+e.message)});
+ client.on('message',(topic,payload)=>{try{let d=JSON.parse(payload.toString());let m=topic.match(/node(\d+)\/data$/);if(m){d._seen=true;latest[+m[1]]=d;render();log(topic+' '+payload.toString())}}catch(e){log('JSON không hợp lệ: '+payload.toString())}});
+}
+function disconnectMqtt(){if(client){client.end(true);client=null}setStatus(false,'Đã ngắt kết nối');log('Đã ngắt thủ công')}
+function sendThreshold(n){
+ if(!client||!client.connected){alert('Chưa kết nối MQTT.');return}
+ const val=$('threshold'+n).value;if(val===''){alert('Nhập giá trị ngưỡng trước.');return}
+ const cmdId=Array.from(crypto.getRandomValues(new Uint8Array(8))).map(x=>x.toString(16).padStart(2,'0')).join('').toUpperCase();
+ const message=cmdId+','+val;
+ client.publish(prefix+'/node'+n+'/cmd',message,{qos:0},e=>{if(e)log('Gửi lệnh lỗi: '+e.message);else log('Đã gửi node '+n+': '+message)});
+}
+$('clientId').value='web_'+Math.random().toString(16).slice(2,10);render();
+</script></body></html>
