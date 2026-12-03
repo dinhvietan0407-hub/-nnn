@@ -1,0 +1,1408 @@
+{
+  "format": "velxio-project",
+  "version": 1,
+  "exportedAt": "2026-11-30T03:40:58.385Z",
+  "name": "3011",
+  "boards": [
+    {
+      "id": "esp32",
+      "boardKind": "esp32",
+      "x": -421.78577347798455,
+      "y": -107.5975219774753,
+      "activeFileGroupId": "group-esp32",
+      "languageMode": "arduino",
+      "serialBaudRate": 115200
+    },
+    {
+      "id": "esp32-2",
+      "boardKind": "esp32",
+      "x": 152.46101743153488,
+      "y": -83.45152595667854,
+      "activeFileGroupId": "group-esp32-2",
+      "languageMode": "arduino",
+      "serialBaudRate": 115200
+    },
+    {
+      "id": "esp32-3",
+      "boardKind": "esp32",
+      "x": 535.4440468776613,
+      "y": -131.1646797863282,
+      "activeFileGroupId": "group-esp32-3",
+      "languageMode": "arduino",
+      "serialBaudRate": 115200
+    },
+    {
+      "id": "esp32-4",
+      "boardKind": "esp32",
+      "x": -223.88764038496663,
+      "y": 299.28840519583343,
+      "activeFileGroupId": "group-esp32-4",
+      "languageMode": "arduino",
+      "serialBaudRate": 115200
+    },
+    {
+      "id": "esp32-5",
+      "boardKind": "esp32",
+      "x": 140.63388730584165,
+      "y": 296.9653478832916,
+      "activeFileGroupId": "group-esp32-5",
+      "languageMode": "arduino",
+      "serialBaudRate": 115200
+    },
+    {
+      "id": "esp32-6",
+      "boardKind": "esp32",
+      "x": 519.0937588719011,
+      "y": 296.9653478832916,
+      "activeFileGroupId": "group-esp32-6",
+      "languageMode": "arduino",
+      "serialBaudRate": 115200
+    }
+  ],
+  "fileGroups": {
+    "group-esp32": [
+      {
+        "name": "sketch.ino",
+        "content": "#include <WiFi.h>\n#include <PubSubClient.h>\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\n\n// VELXIO SIMULATION ONLY\nconst char* WIFI_SSID = \"Velxio-GUEST\";\nconst char* MQTT_HOST = \"broker.emqx.io\";\nconst int MQTT_PORT = 1883;\nconst char* TOPIC = \"vn8410k/node1/data\";\nconst char* CMD_TOPIC = \"vn8410k/node1/cmd\";\nconst int MQ2_PIN = 34;\nconst int FAN_EN = 25, FAN_IN1 = 26, FAN_IN2 = 27;\nconst int ALARM_LED = LED_BUILTIN;\nconst unsigned long SAMPLE_INTERVAL = 100;\nconst unsigned long SEND_INTERVAL = 500;\nfloat threshold = 200.0f;\nint mq2_adc = 0;\nbool fanOn = false, sampled = false, dirty = true;\nunsigned long lastSample = 0, lastSend = 0, lastTry = 0, lastWifi = 0;\nchar commandId[17] = \"\";\nchar clientId[64];\nWiFiClient net;\nPubSubClient mqtt(net);\n\nvoid updateFan() {\n  // Continuous DC command, no timed stop or PWM.\n  bool next = mq2_adc > threshold;\n  if (!sampled || next != fanOn) dirty = true;\n  fanOn = next;\n  digitalWrite(FAN_IN1, HIGH);\n  digitalWrite(FAN_IN2, LOW);\n  digitalWrite(FAN_EN, fanOn ? HIGH : LOW);\n  digitalWrite(ALARM_LED, fanOn ? HIGH : LOW);\n}\n\nvoid onCommand(char* topic, byte* data, unsigned int len) {\n  if (strcmp(topic, CMD_TOPIC) != 0 || len < 18 || len >= 64) return;\n  char msg[64];\n  memcpy(msg, data, len); msg[len] = '\\0';\n  if (strlen(msg) != len || msg[16] != ',') return;\n  for (int i = 0; i < 16; i++)\n    if (!isxdigit((unsigned char)msg[i])) return;\n  char* end = nullptr;\n  float v = strtof(msg + 17, &end);\n  if (end == msg + 17 || *end != '\\0' || !isfinite(v) || v < 0 || v > 4095) return;\n  threshold = v;\n  memcpy(commandId, msg, 16); commandId[16] = '\\0';\n  if (sampled) updateFan();\n  dirty = true;\n  Serial.printf(\"WEB CMD %s: threshold=%.2f\\n\", commandId, threshold);\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(ALARM_LED, OUTPUT);\n  digitalWrite(ALARM_LED, LOW);\n  pinMode(FAN_EN, OUTPUT);\n  digitalWrite(FAN_EN, LOW);\n  pinMode(FAN_IN1, OUTPUT);\n  pinMode(FAN_IN2, OUTPUT);\n  digitalWrite(FAN_IN1, HIGH);\n  digitalWrite(FAN_IN2, LOW);\n  analogReadResolution(12);\n  mq2_adc = analogRead(MQ2_PIN);\n  updateFan();\n  sampled = true;\n  WiFi.mode(WIFI_STA);\n  WiFi.setAutoReconnect(true);\n  WiFi.begin(WIFI_SSID);\n  mqtt.setServer(MQTT_HOST, MQTT_PORT);\n  mqtt.setCallback(onCommand);\n  mqtt.setKeepAlive(20);\n  mqtt.setSocketTimeout(3);\n  mqtt.setBufferSize(512);\n  snprintf(clientId, sizeof(clientId), \"env243-vn8410k-node1-%08lx\", (unsigned long)esp_random());\n  Serial.println(\"Node1 FAN200 v2 - starting WiFi\");\n}\n\nvoid loop() {\n  unsigned long now = millis();\n  if (now - lastSample >= SAMPLE_INTERVAL) {\n    lastSample = now;\n    mq2_adc = analogRead(MQ2_PIN);\n    updateFan();\n  }\n  // Network state never explicitly resets the fan output.\n  if (WiFi.status() != WL_CONNECTED) {\n    if (now - lastWifi >= 10000) {\n      lastWifi = now;\n      WiFi.reconnect();\n    }\n    delay(10);\n    return;\n  }\n  if (!mqtt.connected()) {\n    static bool tried = false;\n    if (!tried || now - lastTry >= 3000) {\n      tried = true;\n      lastTry = now;\n      if (mqtt.connect(clientId)) {\n        if (!mqtt.subscribe(CMD_TOPIC, 1)) { mqtt.disconnect(); return; }\n        Serial.println(\"MQTT connected; subscribed to web commands\");\n        dirty = true;\n      } else {\n        Serial.printf(\"MQTT failed, state=%d\\n\", mqtt.state());\n      }\n    }\n    delay(10);\n    return;\n  }\n  mqtt.loop();\n  now = millis();\n  if (dirty || now - lastSend >= SEND_INTERVAL) {\n    lastSend = now;\n    char payload[384];\n    int n = snprintf(payload, sizeof(payload),\n      \"{\\\"node\\\":1,\\\"sensor\\\":\\\"MQ2\\\",\\\"mq2_adc\\\":%d,\\\"threshold\\\":%.2f,\\\"alarm\\\":%s,\\\"cmd_id\\\":\\\"%s\\\",\\\"fan_on\\\":%s,\\\"firmware\\\":\\\"FAN200-v2\\\"}\",\n      mq2_adc, threshold, fanOn ? \"true\" : \"false\", commandId, fanOn ? \"true\" : \"false\");\n    if (n > 0 && n < (int)sizeof(payload) && mqtt.publish(TOPIC, payload, true)) {\n      dirty = false;\n      Serial.println(payload);\n    }\n  }\n  delay(10);\n}\n"
+      }
+    ],
+    "group-esp32-2": [
+      {
+        "name": "sketch.ino",
+        "content": "#include <WiFi.h>\n#include <PubSubClient.h>\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\n#include <DHT.h>\n\nconst char* WIFI_SSID = \"Velxio-GUEST\";\nconst char* MQTT_HOST = \"broker.emqx.io\";\nconst int MQTT_PORT = 1883;\nconst char* TOPIC = \"vn8410k/node2/data\";\nconst unsigned long SEND_INTERVAL = 500;\nWiFiClient net;\nPubSubClient mqtt(net);\nunsigned long lastSend = 0, lastTry = 0, lastWifi = 0;\nbool firstSend = true;\nchar clientId[64];\n// ===== CANH BAO VA NHAN CAI DAT TU WEB (CHI MO PHONG) =====\nconst char* CMD_TOPIC = \"vn8410k/node2/cmd\";\nconst float MIN_THRESHOLD = -40.0f, MAX_THRESHOLD = 80.0f;\nfloat threshold = 35.0f;\nfloat alarmValue = NAN;\nchar commandId[17] = \"\";\nchar payload[384] = \"\";\nunsigned long lastSample = 0;\nbool sampled = false, samplePending = false;\n\n// Dinh dang lenh MQTT: 16 ky tu hex, dau phay, gia tri nguong.\nvoid onCommand(char* topic, byte* data, unsigned int len) {\n  if (strcmp(topic, CMD_TOPIC) != 0 || len < 18 || len >= 64) return;\n  char msg[64];\n  memcpy(msg, data, len); msg[len] = '\\0';\n  if (strlen(msg) != len || msg[16] != ',') return;\n  for (int i=0;i<16;i++) if (!isxdigit((unsigned char)msg[i])) return;\n  char* end = nullptr;\n  float v = strtof(msg+17, &end);\n  if (end == msg+17 || *end != '\\0' || !isfinite(v) || v < MIN_THRESHOLD || v > MAX_THRESHOLD) return;\n  threshold = v;\n  memcpy(commandId, msg, 16); commandId[16] = '\\0';\n  Serial.printf(\"WEB CMD %s: threshold=%.2f\\n\", commandId, threshold);\n  samplePending = true;\n}\n\nbool addAlarmFields(char* out, size_t size) {\n  bool valid = isfinite(alarmValue);\n  bool active = valid && (alarmValue >= threshold);\n  digitalWrite(LED_BUILTIN, active ? HIGH : LOW);\n  size_t k = strlen(out);\n  if (!k || out[k-1] != '}') return false;\n  int len = snprintf(out+k-1, size-k+1,\n    \",\\\"threshold\\\":%.2f,\\\"alarm\\\":%s,\\\"cmd_id\\\":\\\"%s\\\"}\",\n    threshold, valid ? (active ? \"true\" : \"false\") : \"null\", commandId);\n  return len > 0 && (size_t)len < size-k+1;\n}\n\nDHT dht(15, DHT22);\nfloat temperature = NAN, humidity = NAN;\nunsigned long lastRead = 0;\n\nvoid setupSensor() {\n  dht.begin();\n}\n\nvoid sensorTick() {\n  if (millis() - lastRead >= 2000) {\n    lastRead = millis();\n    temperature = dht.readTemperature();\n    humidity = dht.readHumidity();\n  }\n}\n\nbool makePayload(char* out, size_t size) {\n  if (!isfinite(temperature) || !isfinite(humidity)) {\n  int len = snprintf(out, size, \"{\\\"node\\\":2,\\\"sensor\\\":\\\"DHT22\\\",\\\"error\\\":\\\"sensor_not_ready\\\"}\");\n  return len > 0 && (size_t)len < size;\n  }\n  alarmValue = temperature;\n  int len = snprintf(out, size, \"{\\\"node\\\":2,\\\"sensor\\\":\\\"DHT22\\\",\\\"temperature_c\\\":%.2f,\\\"humidity_pct\\\":%.2f}\", temperature, humidity);\n  return len > 0 && (size_t)len < size;\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED_BUILTIN, OUTPUT);\n  digitalWrite(LED_BUILTIN, LOW);\n  setupSensor();\n  WiFi.mode(WIFI_STA);\n  WiFi.setAutoReconnect(true);\n  WiFi.begin(WIFI_SSID);\n  mqtt.setServer(MQTT_HOST, MQTT_PORT);\n  mqtt.setCallback(onCommand);\n  mqtt.setKeepAlive(20);\n  mqtt.setSocketTimeout(3);\n  mqtt.setBufferSize(512);\n  snprintf(clientId, sizeof(clientId), \"env243-vn8410k-node2-%08lx\", (unsigned long)esp_random());\n  Serial.println(\"Node 2: starting WiFi\");\n}\n\nvoid loop() {\n  sensorTick();\n  unsigned long now = millis();\n  // Doc va so sanh ngay ca khi Web / MQTT mat ket noi.\n  if (!sampled || samplePending || now - lastSample >= SEND_INTERVAL) {\n    lastSample = now;\n    samplePending = false;\n    alarmValue = NAN;\n    sampled = makePayload(payload, sizeof(payload)) && addAlarmFields(payload, sizeof(payload));\n    if (sampled) firstSend = true;\n  }\n  if (WiFi.status() != WL_CONNECTED) {\n    if (now - lastWifi >= 10000) {\n      lastWifi = now;\n      Serial.println(\"WiFi reconnecting...\");\n      WiFi.reconnect();\n    }\n    delay(10);\n    return;\n  }\n  if (!mqtt.connected()) {\n    static bool tried = false;\n    if (!tried || now - lastTry >= 3000) {\n      tried = true;\n      lastTry = now;\n      Serial.println(\"WiFi OK; connecting MQTT...\");\n      if (mqtt.connect(clientId)) {\n        Serial.println(\"MQTT connected\");\n        if (!mqtt.subscribe(CMD_TOPIC, 1)) { mqtt.disconnect(); return; }\n        Serial.println(\"Subscribed to web commands\");\n        firstSend = true;\n      } else {\n        Serial.printf(\"MQTT failed, state=%d\\n\", mqtt.state());\n      }\n    }\n    delay(10);\n    return;\n  }\n  mqtt.loop();\n  if (sampled && firstSend) {\n    firstSend = false;\n    if (mqtt.publish(TOPIC, payload, true)) Serial.println(payload);\n    else { Serial.println(\"Publish failed\"); firstSend = true; }\n  }\n  delay(10);\n}\n"
+      }
+    ],
+    "group-esp32-3": [
+      {
+        "name": "sketch.ino",
+        "content": "\n#include <WiFi.h>\n#include <PubSubClient.h>\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\n\n// ========================================\n// NODE 3 - HC-SR04 + BUZZER PWM\n// ========================================\n\n#define TRIG_PIN   5\n#define ECHO_PIN   18\n#define BUZZER_PIN 25\n\n#define BUZZER_FREQ 2000\n\n// ===== WIFI =====\nconst char* WIFI_SSID = \"Velxio-GUEST\";\n\n// ===== MQTT =====\nconst char* MQTT_HOST = \"broker.emqx.io\";\nconst int MQTT_PORT = 1883;\n\nconst char* TOPIC = \"vn8410k/node3/data\";\nconst char* CMD_TOPIC = \"vn8410k/node3/cmd\";\n\nWiFiClient net;\nPubSubClient mqtt(net);\n\n// ===== CAU HINH =====\nconst unsigned long SEND_INTERVAL = 500;\n\nconst float MIN_THRESHOLD = 0.0f;\nconst float MAX_THRESHOLD = 100.0f;\n\nfloat threshold = 80.0f;\nfloat alarmValue = NAN;\n\nbool buzzerOn = false;\nbool buzzerReady = false;\n\nunsigned long lastSend = 0;\nunsigned long lastTry = 0;\nunsigned long lastWifi = 0;\nunsigned long lastSample = 0;\n\nbool firstSend = true;\nbool sampled = false;\nbool samplePending = false;\n\nchar clientId[64];\nchar commandId[17] = \"\";\nchar payload[384] = \"\";\n\n// ========================================\n// NHAN NGUONG CANH BAO TU WEB\n// ========================================\n\nvoid onCommand(char* topic, byte* data, unsigned int len) {\n\n  if (strcmp(topic, CMD_TOPIC) != 0 ||\n      len < 18 || len >= 64) {\n    return;\n  }\n\n  char msg[64];\n\n  memcpy(msg, data, len);\n  msg[len] = '\\0';\n\n  if (strlen(msg) != len || msg[16] != ',') {\n    return;\n  }\n\n  for (int i = 0; i < 16; i++) {\n    if (!isxdigit((unsigned char)msg[i])) {\n      return;\n    }\n  }\n\n  char* end = nullptr;\n\n  float v = strtof(msg + 17, &end);\n\n  if (end == msg + 17 ||\n      *end != '\\0' ||\n      !isfinite(v) ||\n      v < MIN_THRESHOLD ||\n      v > MAX_THRESHOLD) {\n    return;\n  }\n\n  threshold = v;\n\n  memcpy(commandId, msg, 16);\n  commandId[16] = '\\0';\n\n  Serial.printf(\n    \"WEB CMD %s: threshold=%.2f\\n\",\n    commandId,\n    threshold\n  );\n\n  samplePending = true;\n}\n\n// ========================================\n// DIEU KHIEN COI PWM\n// ========================================\n\nvoid setBuzzer(bool active) {\n\n  if (!buzzerReady) {\n    buzzerOn = false;\n    return;\n  }\n\n  if (active == buzzerOn) {\n    return;\n  }\n\n  if (active) {\n\n    uint32_t freq = ledcWriteTone(\n      BUZZER_PIN,\n      BUZZER_FREQ\n    );\n\n    buzzerOn = (freq > 0);\n\n    if (buzzerOn) {\n      Serial.println(\"BUZZER ON - 2000 Hz\");\n    } else {\n      Serial.println(\"BUZZER PWM ERROR\");\n    }\n\n  } else {\n\n    ledcWriteTone(BUZZER_PIN, 0);\n\n    buzzerOn = false;\n\n    Serial.println(\"BUZZER OFF\");\n  }\n}\n\n// ========================================\n// CANH BAO VA DU LIEU MQTT\n// ========================================\n\nbool addAlarmFields(char* out, size_t size) {\n\n  bool valid = isfinite(alarmValue);\n\n  bool active = valid && (alarmValue > threshold);\n\n  setBuzzer(active);\n\n  digitalWrite(\n    LED_BUILTIN,\n    active ? HIGH : LOW\n  );\n\n  size_t k = strlen(out);\n\n  if (!k || out[k - 1] != '}') {\n    return false;\n  }\n\n  int len = snprintf(\n    out + k - 1,\n    size - k + 1,\n    \",\\\"threshold\\\":%.2f,\"\n    \"\\\"alarm\\\":%s,\"\n    \"\\\"cmd_id\\\":\\\"%s\\\",\"\n    \"\\\"buzzer_on\\\":%s,\"\n    \"\\\"firmware\\\":\\\"BUZZER80-v2\\\"}\",\n    threshold,\n    valid ? (active ? \"true\" : \"false\") : \"null\",\n    commandId,\n    buzzerOn ? \"true\" : \"false\"\n  );\n\n  return len > 0 &&\n         (size_t)len < size - k + 1;\n}\n\n// ========================================\n// KHOI TAO HC-SR04\n// ========================================\n\nvoid setupSensor() {\n\n  pinMode(TRIG_PIN, OUTPUT);\n  pinMode(ECHO_PIN, INPUT);\n\n  digitalWrite(TRIG_PIN, LOW);\n}\n\nvoid sensorTick() {\n}\n\n// ========================================\n// DOC MUC NUOC\n// ========================================\n\nbool makePayload(char* out, size_t size) {\n\n  digitalWrite(TRIG_PIN, LOW);\n  delayMicroseconds(2);\n\n  digitalWrite(TRIG_PIN, HIGH);\n  delayMicroseconds(10);\n\n  digitalWrite(TRIG_PIN, LOW);\n\n  unsigned long duration = pulseIn(\n    ECHO_PIN,\n    HIGH,\n    30000\n  );\n\n  if (duration == 0) {\n\n    int len = snprintf(\n      out,\n      size,\n      \"{\\\"node\\\":3,\"\n      \"\\\"sensor\\\":\\\"HCSR04\\\",\"\n      \"\\\"error\\\":\\\"sensor_not_ready\\\"}\"\n    );\n\n    return len > 0 &&\n           (size_t)len < size;\n  }\n\n  float distance = duration * 0.0343f / 2.0f;\n\n  float water = constrain(\n    100.0f - distance,\n    0.0f,\n    100.0f\n  );\n\n  alarmValue = water;\n\n  int len = snprintf(\n    out,\n    size,\n    \"{\\\"node\\\":3,\"\n    \"\\\"sensor\\\":\\\"HCSR04\\\",\"\n    \"\\\"distance_cm\\\":%.2f,\"\n    \"\\\"water_cm\\\":%.2f,\"\n    \"\\\"water_percent\\\":%.2f}\",\n    distance,\n    water,\n    water\n  );\n\n  return len > 0 &&\n         (size_t)len < size;\n}\n\n// ========================================\n// SETUP\n// ========================================\n\nvoid setup() {\n\n  Serial.begin(115200);\n\n  pinMode(LED_BUILTIN, OUTPUT);\n  digitalWrite(LED_BUILTIN, LOW);\n\n  // Khoi tao PWM cho coi\n  buzzerReady = ledcAttach(\n    BUZZER_PIN,\n    BUZZER_FREQ,\n    8\n  );\n\n  if (buzzerReady) {\n\n    ledcWriteTone(BUZZER_PIN, 0);\n\n    Serial.println(\"BUZZER PWM READY\");\n\n  } else {\n\n    Serial.println(\"BUZZER PWM INIT FAILED\");\n  }\n\n  setupSensor();\n\n  // Ket noi WiFi\n  WiFi.mode(WIFI_STA);\n  WiFi.setAutoReconnect(true);\n  WiFi.begin(WIFI_SSID);\n\n  // Khoi tao MQTT\n  mqtt.setServer(MQTT_HOST, MQTT_PORT);\n  mqtt.setCallback(onCommand);\n  mqtt.setKeepAlive(20);\n  mqtt.setSocketTimeout(3);\n  mqtt.setBufferSize(512);\n\n  snprintf(\n    clientId,\n    sizeof(clientId),\n    \"env243-vn8410k-node3-%08lx\",\n    (unsigned long)esp_random()\n  );\n\n  Serial.println(\"NODE 3 - BUZZER80-v2\");\n  Serial.println(\"Starting WiFi...\");\n}\n\n// ========================================\n// LOOP\n// ========================================\n\nvoid loop() {\n\n  sensorTick();\n\n  unsigned long now = millis();\n\n  // Doc cam bien va dieu khien coi\n  // ngay ca khi mat ket noi MQTT\n\n  if (!sampled ||\n      samplePending ||\n      now - lastSample >= SEND_INTERVAL) {\n\n    lastSample = now;\n    samplePending = false;\n    alarmValue = NAN;\n\n    sampled =\n      makePayload(payload, sizeof(payload)) &&\n      addAlarmFields(payload, sizeof(payload));\n\n    if (sampled) {\n      firstSend = true;\n    }\n  }\n\n  // Kiem tra WiFi\n\n  if (WiFi.status() != WL_CONNECTED) {\n\n    if (now - lastWifi >= 10000) {\n\n      lastWifi = now;\n\n      Serial.println(\"WiFi reconnecting...\");\n\n      WiFi.reconnect();\n    }\n\n    delay(10);\n    return;\n  }\n\n  // Kiem tra MQTT\n\n  if (!mqtt.connected()) {\n\n    static bool tried = false;\n\n    if (!tried || now - lastTry >= 3000) {\n\n      tried = true;\n      lastTry = now;\n\n      Serial.println(\"Connecting MQTT...\");\n\n      if (mqtt.connect(clientId)) {\n\n        Serial.println(\"MQTT connected\");\n\n        if (!mqtt.subscribe(CMD_TOPIC, 1)) {\n\n          mqtt.disconnect();\n          return;\n        }\n\n        Serial.println(\"Subscribed to web commands\");\n\n        firstSend = true;\n\n      } else {\n\n        Serial.printf(\n          \"MQTT failed, state=%d\\n\",\n          mqtt.state()\n        );\n      }\n    }\n\n    delay(10);\n    return;\n  }\n\n  mqtt.loop();\n\n  // Gui du lieu len Dashboard\n\n  if (sampled && firstSend) {\n\n    firstSend = false;\n\n    if (mqtt.publish(TOPIC, payload, true)) {\n\n      Serial.println(payload);\n\n    } else {\n\n      Serial.println(\"Publish failed\");\n      firstSend = true;\n    }\n  }\n\n  delay(10);\n}\n"
+      }
+    ],
+    "group-esp32-4": [
+      {
+        "name": "sketch.ino",
+        "content": "#include <WiFi.h>\n#include <PubSubClient.h>\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\n#include <OneWire.h>\n#include <DallasTemperature.h>\n\nconst char* WIFI_SSID = \"Velxio-GUEST\";\nconst char* MQTT_HOST = \"broker.emqx.io\";\nconst int MQTT_PORT = 1883;\nconst char* TOPIC = \"vn8410k/node4/data\";\nconst unsigned long SEND_INTERVAL = 500;\nWiFiClient net;\nPubSubClient mqtt(net);\nunsigned long lastSend = 0, lastTry = 0, lastWifi = 0;\nbool firstSend = true;\nchar clientId[64];\n// ===== CANH BAO VA NHAN CAI DAT TU WEB (CHI MO PHONG) =====\nconst char* CMD_TOPIC = \"vn8410k/node4/cmd\";\nconst float MIN_THRESHOLD = -55.0f, MAX_THRESHOLD = 125.0f;\nfloat threshold = 35.0f;\nfloat alarmValue = NAN;\nchar commandId[17] = \"\";\nchar payload[384] = \"\";\nunsigned long lastSample = 0;\nbool sampled = false, samplePending = false;\n\n// Dinh dang lenh MQTT: 16 ky tu hex, dau phay, gia tri nguong.\nvoid onCommand(char* topic, byte* data, unsigned int len) {\n  if (strcmp(topic, CMD_TOPIC) != 0 || len < 18 || len >= 64) return;\n  char msg[64];\n  memcpy(msg, data, len); msg[len] = '\\0';\n  if (strlen(msg) != len || msg[16] != ',') return;\n  for (int i=0;i<16;i++) if (!isxdigit((unsigned char)msg[i])) return;\n  char* end = nullptr;\n  float v = strtof(msg+17, &end);\n  if (end == msg+17 || *end != '\\0' || !isfinite(v) || v < MIN_THRESHOLD || v > MAX_THRESHOLD) return;\n  threshold = v;\n  memcpy(commandId, msg, 16); commandId[16] = '\\0';\n  Serial.printf(\"WEB CMD %s: threshold=%.2f\\n\", commandId, threshold);\n  samplePending = true;\n}\n\nbool addAlarmFields(char* out, size_t size) {\n  bool valid = isfinite(alarmValue);\n  bool active = valid && (alarmValue >= threshold);\n  digitalWrite(LED_BUILTIN, active ? HIGH : LOW);\n  size_t k = strlen(out);\n  if (!k || out[k-1] != '}') return false;\n  int len = snprintf(out+k-1, size-k+1,\n    \",\\\"threshold\\\":%.2f,\\\"alarm\\\":%s,\\\"cmd_id\\\":\\\"%s\\\"}\",\n    threshold, valid ? (active ? \"true\" : \"false\") : \"null\", commandId);\n  return len > 0 && (size_t)len < size-k+1;\n}\n\nOneWire oneWire(4);\nDallasTemperature ds(&oneWire);\nfloat waterTemp = NAN;\nunsigned long lastRead = 0;\n\nvoid setupSensor() {\n  ds.begin();\n  ds.setResolution(10);\n  ds.setWaitForConversion(false);\n  ds.requestTemperatures();\n  lastRead = millis();\n}\n\nvoid sensorTick() {\n  if (millis() - lastRead >= 250) {\n    float v = ds.getTempCByIndex(0);\n    waterTemp = (v == DEVICE_DISCONNECTED_C) ? NAN : v;\n    ds.requestTemperatures();\n    lastRead = millis();\n  }\n}\n\nbool makePayload(char* out, size_t size) {\n  if (!isfinite(waterTemp)) {\n  int len = snprintf(out, size, \"{\\\"node\\\":4,\\\"sensor\\\":\\\"DS18B20\\\",\\\"error\\\":\\\"sensor_not_ready\\\"}\");\n  return len > 0 && (size_t)len < size;\n  }\n  alarmValue = waterTemp;\n  int len = snprintf(out, size, \"{\\\"node\\\":4,\\\"sensor\\\":\\\"DS18B20\\\",\\\"water_temp_c\\\":%.2f}\", waterTemp);\n  return len > 0 && (size_t)len < size;\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED_BUILTIN, OUTPUT);\n  digitalWrite(LED_BUILTIN, LOW);\n  setupSensor();\n  WiFi.mode(WIFI_STA);\n  WiFi.setAutoReconnect(true);\n  WiFi.begin(WIFI_SSID);\n  mqtt.setServer(MQTT_HOST, MQTT_PORT);\n  mqtt.setCallback(onCommand);\n  mqtt.setKeepAlive(20);\n  mqtt.setSocketTimeout(3);\n  mqtt.setBufferSize(512);\n  snprintf(clientId, sizeof(clientId), \"env243-vn8410k-node4-%08lx\", (unsigned long)esp_random());\n  Serial.println(\"Node 4: starting WiFi\");\n}\n\nvoid loop() {\n  sensorTick();\n  unsigned long now = millis();\n  // Doc va so sanh ngay ca khi Web / MQTT mat ket noi.\n  if (!sampled || samplePending || now - lastSample >= SEND_INTERVAL) {\n    lastSample = now;\n    samplePending = false;\n    alarmValue = NAN;\n    sampled = makePayload(payload, sizeof(payload)) && addAlarmFields(payload, sizeof(payload));\n    if (sampled) firstSend = true;\n  }\n  if (WiFi.status() != WL_CONNECTED) {\n    if (now - lastWifi >= 10000) {\n      lastWifi = now;\n      Serial.println(\"WiFi reconnecting...\");\n      WiFi.reconnect();\n    }\n    delay(10);\n    return;\n  }\n  if (!mqtt.connected()) {\n    static bool tried = false;\n    if (!tried || now - lastTry >= 3000) {\n      tried = true;\n      lastTry = now;\n      Serial.println(\"WiFi OK; connecting MQTT...\");\n      if (mqtt.connect(clientId)) {\n        Serial.println(\"MQTT connected\");\n        if (!mqtt.subscribe(CMD_TOPIC, 1)) { mqtt.disconnect(); return; }\n        Serial.println(\"Subscribed to web commands\");\n        firstSend = true;\n      } else {\n        Serial.printf(\"MQTT failed, state=%d\\n\", mqtt.state());\n      }\n    }\n    delay(10);\n    return;\n  }\n  mqtt.loop();\n  if (sampled && firstSend) {\n    firstSend = false;\n    if (mqtt.publish(TOPIC, payload, true)) Serial.println(payload);\n    else { Serial.println(\"Publish failed\"); firstSend = true; }\n  }\n  delay(10);\n}\n"
+      }
+    ],
+    "group-esp32-5": [
+      {
+        "name": "sketch.ino",
+        "content": "#include <WiFi.h>\n#include <PubSubClient.h>\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\n#include <Wire.h>\n#include <Adafruit_BMP280.h>\n\nconst char* WIFI_SSID = \"Velxio-GUEST\";\nconst char* MQTT_HOST = \"broker.emqx.io\";\nconst int MQTT_PORT = 1883;\nconst char* TOPIC = \"vn8410k/node5/data\";\nconst unsigned long SEND_INTERVAL = 500;\nWiFiClient net;\nPubSubClient mqtt(net);\nunsigned long lastSend = 0, lastTry = 0, lastWifi = 0;\nbool firstSend = true;\nchar clientId[64];\n// ===== CANH BAO VA NHAN CAI DAT TU WEB (CHI MO PHONG) =====\nconst char* CMD_TOPIC = \"vn8410k/node5/cmd\";\nconst float MIN_THRESHOLD = 300.0f, MAX_THRESHOLD = 1100.0f;\nfloat threshold = 980.0f;\nfloat alarmValue = NAN;\nchar commandId[17] = \"\";\nchar payload[384] = \"\";\nunsigned long lastSample = 0;\nbool sampled = false, samplePending = false;\n\n// Dinh dang lenh MQTT: 16 ky tu hex, dau phay, gia tri nguong.\nvoid onCommand(char* topic, byte* data, unsigned int len) {\n  if (strcmp(topic, CMD_TOPIC) != 0 || len < 18 || len >= 64) return;\n  char msg[64];\n  memcpy(msg, data, len); msg[len] = '\\0';\n  if (strlen(msg) != len || msg[16] != ',') return;\n  for (int i=0;i<16;i++) if (!isxdigit((unsigned char)msg[i])) return;\n  char* end = nullptr;\n  float v = strtof(msg+17, &end);\n  if (end == msg+17 || *end != '\\0' || !isfinite(v) || v < MIN_THRESHOLD || v > MAX_THRESHOLD) return;\n  threshold = v;\n  memcpy(commandId, msg, 16); commandId[16] = '\\0';\n  Serial.printf(\"WEB CMD %s: threshold=%.2f\\n\", commandId, threshold);\n  samplePending = true;\n}\n\nbool addAlarmFields(char* out, size_t size) {\n  bool valid = isfinite(alarmValue);\n  bool active = valid && (alarmValue <= threshold);\n  digitalWrite(LED_BUILTIN, active ? HIGH : LOW);\n  size_t k = strlen(out);\n  if (!k || out[k-1] != '}') return false;\n  int len = snprintf(out+k-1, size-k+1,\n    \",\\\"threshold\\\":%.2f,\\\"alarm\\\":%s,\\\"cmd_id\\\":\\\"%s\\\"}\",\n    threshold, valid ? (active ? \"true\" : \"false\") : \"null\", commandId);\n  return len > 0 && (size_t)len < size-k+1;\n}\n\nAdafruit_BMP280 bmp;\nbool bmpOK = false;\nunsigned long lastRead = 0;\nfloat pressure = NAN, bmpTemp = NAN;\n\nvoid setupSensor() {\n  Wire.begin(21,22);\n  bmpOK = (bmp.begin(0x76) || bmp.begin(0x77));\n  if (!bmpOK) Serial.println(\"BMP280 not detected\");\n}\n\nvoid sensorTick() {\n  if (millis() - lastRead >= 500) {\n    lastRead = millis();\n    if (!bmpOK) bmpOK = (bmp.begin(0x76) || bmp.begin(0x77));\n    if (bmpOK) { pressure = bmp.readPressure() / 100.0f; bmpTemp = bmp.readTemperature(); }\n  }\n}\n\nbool makePayload(char* out, size_t size) {\n  if (!bmpOK || !isfinite(pressure) || !isfinite(bmpTemp) || pressure <= 0) {\n  int len = snprintf(out, size, \"{\\\"node\\\":5,\\\"sensor\\\":\\\"BMP280\\\",\\\"error\\\":\\\"sensor_not_ready\\\"}\");\n  return len > 0 && (size_t)len < size;\n  }\n  alarmValue = pressure;\n  int len = snprintf(out, size, \"{\\\"node\\\":5,\\\"sensor\\\":\\\"BMP280\\\",\\\"pressure_hpa\\\":%.2f,\\\"bmp_temperature_c\\\":%.2f}\", pressure, bmpTemp);\n  return len > 0 && (size_t)len < size;\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED_BUILTIN, OUTPUT);\n  digitalWrite(LED_BUILTIN, LOW);\n  setupSensor();\n  WiFi.mode(WIFI_STA);\n  WiFi.setAutoReconnect(true);\n  WiFi.begin(WIFI_SSID);\n  mqtt.setServer(MQTT_HOST, MQTT_PORT);\n  mqtt.setCallback(onCommand);\n  mqtt.setKeepAlive(20);\n  mqtt.setSocketTimeout(3);\n  mqtt.setBufferSize(512);\n  snprintf(clientId, sizeof(clientId), \"env243-vn8410k-node5-%08lx\", (unsigned long)esp_random());\n  Serial.println(\"Node 5: starting WiFi\");\n}\n\nvoid loop() {\n  sensorTick();\n  unsigned long now = millis();\n  // Doc va so sanh ngay ca khi Web / MQTT mat ket noi.\n  if (!sampled || samplePending || now - lastSample >= SEND_INTERVAL) {\n    lastSample = now;\n    samplePending = false;\n    alarmValue = NAN;\n    sampled = makePayload(payload, sizeof(payload)) && addAlarmFields(payload, sizeof(payload));\n    if (sampled) firstSend = true;\n  }\n  if (WiFi.status() != WL_CONNECTED) {\n    if (now - lastWifi >= 10000) {\n      lastWifi = now;\n      Serial.println(\"WiFi reconnecting...\");\n      WiFi.reconnect();\n    }\n    delay(10);\n    return;\n  }\n  if (!mqtt.connected()) {\n    static bool tried = false;\n    if (!tried || now - lastTry >= 3000) {\n      tried = true;\n      lastTry = now;\n      Serial.println(\"WiFi OK; connecting MQTT...\");\n      if (mqtt.connect(clientId)) {\n        Serial.println(\"MQTT connected\");\n        if (!mqtt.subscribe(CMD_TOPIC, 1)) { mqtt.disconnect(); return; }\n        Serial.println(\"Subscribed to web commands\");\n        firstSend = true;\n      } else {\n        Serial.printf(\"MQTT failed, state=%d\\n\", mqtt.state());\n      }\n    }\n    delay(10);\n    return;\n  }\n  mqtt.loop();\n  if (sampled && firstSend) {\n    firstSend = false;\n    if (mqtt.publish(TOPIC, payload, true)) Serial.println(payload);\n    else { Serial.println(\"Publish failed\"); firstSend = true; }\n  }\n  delay(10);\n}\n"
+      }
+    ],
+    "group-esp32-6": [
+      {
+        "name": "sketch.ino",
+        "content": "#include <WiFi.h>\n#include <PubSubClient.h>\n#include <math.h>\n#include <stdlib.h>\n#include <string.h>\n#include <ctype.h>\n\n\nconst char* WIFI_SSID = \"Velxio-GUEST\";\nconst char* MQTT_HOST = \"broker.emqx.io\";\nconst int MQTT_PORT = 1883;\nconst char* TOPIC = \"vn8410k/node6/data\";\nconst unsigned long SEND_INTERVAL = 500;\nWiFiClient net;\nPubSubClient mqtt(net);\nunsigned long lastSend = 0, lastTry = 0, lastWifi = 0;\nbool firstSend = true;\nchar clientId[64];\n// ===== CANH BAO VA NHAN CAI DAT TU WEB (CHI MO PHONG) =====\nconst char* CMD_TOPIC = \"vn8410k/node6/cmd\";\nconst float MIN_THRESHOLD = 0.0f, MAX_THRESHOLD = 4095.0f;\nfloat threshold = 2500.0f;\nfloat alarmValue = NAN;\nchar commandId[17] = \"\";\nchar payload[384] = \"\";\nunsigned long lastSample = 0;\nbool sampled = false, samplePending = false;\n\n// Dinh dang lenh MQTT: 16 ky tu hex, dau phay, gia tri nguong.\nvoid onCommand(char* topic, byte* data, unsigned int len) {\n  if (strcmp(topic, CMD_TOPIC) != 0 || len < 18 || len >= 64) return;\n  char msg[64];\n  memcpy(msg, data, len); msg[len] = '\\0';\n  if (strlen(msg) != len || msg[16] != ',') return;\n  for (int i=0;i<16;i++) if (!isxdigit((unsigned char)msg[i])) return;\n  char* end = nullptr;\n  float v = strtof(msg+17, &end);\n  if (end == msg+17 || *end != '\\0' || !isfinite(v) || v < MIN_THRESHOLD || v > MAX_THRESHOLD) return;\n  threshold = v;\n  memcpy(commandId, msg, 16); commandId[16] = '\\0';\n  Serial.printf(\"WEB CMD %s: threshold=%.2f\\n\", commandId, threshold);\n  samplePending = true;\n}\n\nbool addAlarmFields(char* out, size_t size) {\n  bool valid = isfinite(alarmValue);\n  bool active = valid && (alarmValue >= threshold);\n  digitalWrite(LED_BUILTIN, active ? HIGH : LOW);\n  size_t k = strlen(out);\n  if (!k || out[k-1] != '}') return false;\n  int len = snprintf(out+k-1, size-k+1,\n    \",\\\"threshold\\\":%.2f,\\\"alarm\\\":%s,\\\"cmd_id\\\":\\\"%s\\\"}\",\n    threshold, valid ? (active ? \"true\" : \"false\") : \"null\", commandId);\n  return len > 0 && (size_t)len < size-k+1;\n}\n\n\n\nvoid setupSensor() {\n  analogReadResolution(12);\n}\n\nvoid sensorTick() {\n\n}\n\nbool makePayload(char* out, size_t size) {\n  alarmValue = analogRead(34);\n  int len = snprintf(out, size, \"{\\\"node\\\":6,\\\"sensor\\\":\\\"LDR\\\",\\\"light_adc\\\":%d}\", (int)alarmValue);\n  return len > 0 && (size_t)len < size;\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(LED_BUILTIN, OUTPUT);\n  digitalWrite(LED_BUILTIN, LOW);\n  setupSensor();\n  WiFi.mode(WIFI_STA);\n  WiFi.setAutoReconnect(true);\n  WiFi.begin(WIFI_SSID);\n  mqtt.setServer(MQTT_HOST, MQTT_PORT);\n  mqtt.setCallback(onCommand);\n  mqtt.setKeepAlive(20);\n  mqtt.setSocketTimeout(3);\n  mqtt.setBufferSize(512);\n  snprintf(clientId, sizeof(clientId), \"env243-vn8410k-node6-%08lx\", (unsigned long)esp_random());\n  Serial.println(\"Node 6: starting WiFi\");\n}\n\nvoid loop() {\n  sensorTick();\n  unsigned long now = millis();\n  // Doc va so sanh ngay ca khi Web / MQTT mat ket noi.\n  if (!sampled || samplePending || now - lastSample >= SEND_INTERVAL) {\n    lastSample = now;\n    samplePending = false;\n    alarmValue = NAN;\n    sampled = makePayload(payload, sizeof(payload)) && addAlarmFields(payload, sizeof(payload));\n    if (sampled) firstSend = true;\n  }\n  if (WiFi.status() != WL_CONNECTED) {\n    if (now - lastWifi >= 10000) {\n      lastWifi = now;\n      Serial.println(\"WiFi reconnecting...\");\n      WiFi.reconnect();\n    }\n    delay(10);\n    return;\n  }\n  if (!mqtt.connected()) {\n    static bool tried = false;\n    if (!tried || now - lastTry >= 3000) {\n      tried = true;\n      lastTry = now;\n      Serial.println(\"WiFi OK; connecting MQTT...\");\n      if (mqtt.connect(clientId)) {\n        Serial.println(\"MQTT connected\");\n        if (!mqtt.subscribe(CMD_TOPIC, 1)) { mqtt.disconnect(); return; }\n        Serial.println(\"Subscribed to web commands\");\n        firstSend = true;\n      } else {\n        Serial.printf(\"MQTT failed, state=%d\\n\", mqtt.state());\n      }\n    }\n    delay(10);\n    return;\n  }\n  mqtt.loop();\n  if (sampled && firstSend) {\n    firstSend = false;\n    if (mqtt.publish(TOPIC, payload, true)) Serial.println(payload);\n    else { Serial.println(\"Publish failed\"); firstSend = true; }\n  }\n  delay(10);\n}\n"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "gas_sensor_1795959936490_xzog0m7jj",
+      "metadataId": "gas-sensor",
+      "x": -698.935047954683,
+      "y": -79.77691809928545,
+      "properties": {
+        "ledPower": false,
+        "ledD0": false
+      }
+    },
+    {
+      "id": "dht22_1795959954326_dtkxmdmrk",
+      "metadataId": "dht22",
+      "x": 34.58108337063426,
+      "y": -112.08686239328202,
+      "properties": {}
+    },
+    {
+      "id": "bmp280_1795960031146_qm8pqudht",
+      "metadataId": "bmp280",
+      "x": 28.905730119739758,
+      "y": 348.9620565443198,
+      "properties": {
+        "i2cAddress": "0x76"
+      }
+    },
+    {
+      "id": "photoresistor_sensor_1795960060824_hikh654qh",
+      "metadataId": "photoresistor-sensor",
+      "x": 718.0715201089985,
+      "y": 365.73047533743306,
+      "properties": {
+        "ledDO": false,
+        "ledPower": false,
+        "rl10": 15,
+        "gamma": 0.6,
+        "threshold": 2.5,
+        "lux": 21
+      }
+    },
+    {
+      "id": "hc_sr04_1795959971194_2ro7usl0p",
+      "metadataId": "hc-sr04",
+      "x": 706.3287304077328,
+      "y": -89.6280174514632,
+      "properties": {}
+    },
+    {
+      "id": "pro_ds18b20_1795960484739_gstzqro64",
+      "metadataId": "pro-ds18b20",
+      "x": -412.52509252104113,
+      "y": 343.2085674018793,
+      "properties": {
+        "temperature": 25
+      }
+    },
+    {
+      "id": "motor_driver_l293d_1796005999988_ksflj1xqc",
+      "metadataId": "motor-driver-l293d",
+      "x": -585.4421276837014,
+      "y": 204.14923268952228,
+      "properties": {}
+    },
+    {
+      "id": "junction_f6ec1445-5bb5-488a-93d1-a0e6371889be",
+      "metadataId": "junction",
+      "x": -500.675978453345,
+      "y": 67.77430242557317,
+      "properties": {
+        "color": "#000000"
+      }
+    },
+    {
+      "id": "pro_dc_motor_1796006535337_utficlnxa",
+      "metadataId": "pro-dc-motor",
+      "x": -582.7112158992577,
+      "y": 354.66792315954257,
+      "properties": {}
+    },
+    {
+      "id": "buzzer_1796008401054_wqwfryzys",
+      "metadataId": "buzzer",
+      "x": 383.3356220268103,
+      "y": -67.71817595078647,
+      "properties": {
+        "hasSignal": false
+      }
+    }
+  ],
+  "wires": [
+    {
+      "waypoints": [
+        {
+          "x": -555.935047954683,
+          "y": -39.7811731243861
+        },
+        {
+          "x": -226.5835371229074,
+          "y": -39.7811731243861
+        }
+      ],
+      "id": "wire-1795960146109",
+      "start": {
+        "componentId": "gas_sensor_1795959936490_xzog0m7jj",
+        "pinName": "AOUT",
+        "x": -555.935047954683,
+        "y": -57.27691809928545
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "34",
+        "x": -415.78577347798455,
+        "y": -40.597521977475296
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -555.935047954683,
+          "y": 111.37482301140548
+        },
+        {
+          "x": -226.5835371229074,
+          "y": 111.37482301140548
+        }
+      ],
+      "id": "wire-1795960205454",
+      "start": {
+        "componentId": "gas_sensor_1795959936490_xzog0m7jj",
+        "pinName": "VCC",
+        "x": -555.935047954683,
+        "y": -27.57691809928545
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "VIN",
+        "x": -415.78577347798455,
+        "y": 99.4024780225247
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 313.57776469404916,
+          "y": 123.54847404332146
+        },
+        {
+          "x": 313.57776469404916,
+          "y": 148.91214150450716
+        },
+        {
+          "x": 54.87229905854913,
+          "y": 148.91214150450716
+        },
+        {
+          "x": 54.87229905854913,
+          "y": 11.710079011558832
+        }
+      ],
+      "id": "wire-1795960256885",
+      "start": {
+        "componentId": "esp32-2",
+        "pinName": "3V3",
+        "x": 286.46101743153486,
+        "y": 123.54847404332146
+      },
+      "end": {
+        "componentId": "dht22_1795959954326_dtkxmdmrk",
+        "pinName": "VCC",
+        "x": 55.58108337063426,
+        "y": 8.813137606717987
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 334.6795525677657,
+          "y": 97.54847404332146
+        },
+        {
+          "x": 334.6795525677657,
+          "y": 118.66164487168442
+        },
+        {
+          "x": 327.0117517415606,
+          "y": 118.66164487168442
+        },
+        {
+          "x": 327.0117517415606,
+          "y": 160.0677693331921
+        },
+        {
+          "x": 66.3065236505863,
+          "y": 160.0677693331921
+        },
+        {
+          "x": 66.3065236505863,
+          "y": 11.710079011558832
+        }
+      ],
+      "id": "wire-1795960276431",
+      "start": {
+        "componentId": "esp32-2",
+        "pinName": "15",
+        "x": 286.46101743153486,
+        "y": 97.54847404332146
+      },
+      "end": {
+        "componentId": "dht22_1795959954326_dtkxmdmrk",
+        "pinName": "SDA",
+        "x": 65.08108337063426,
+        "y": 8.813137606717987
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 84.38108337063426,
+          "y": 110.54847404332146
+        }
+      ],
+      "id": "wire-1795960285953",
+      "start": {
+        "componentId": "dht22_1795959954326_dtkxmdmrk",
+        "pinName": "GND",
+        "x": 84.38108337063426,
+        "y": 8.813137606717987
+      },
+      "end": {
+        "componentId": "esp32-2",
+        "pinName": "GND",
+        "x": 158.46101743153488,
+        "y": 110.54847404332146
+      },
+      "color": "#000000",
+      "autoRouted": true
+    },
+    {
+      "waypoints": [
+        {
+          "x": 715.3046977959252,
+          "y": 24.660503062496133
+        },
+        {
+          "x": 715.3046977959252,
+          "y": 121.85217928039346
+        },
+        {
+          "x": 457.95829603851496,
+          "y": 121.85217928039346
+        },
+        {
+          "x": 457.95829603851496,
+          "y": 99.41325596639584
+        },
+        {
+          "x": 541.4440468776613,
+          "y": 99.41325596639584
+        }
+      ],
+      "id": "wire-1795960321100",
+      "start": {
+        "componentId": "hc_sr04_1795959971194_2ro7usl0p",
+        "pinName": "VCC",
+        "x": 783.6287304077327,
+        "y": 10.871982548536806
+      },
+      "end": {
+        "componentId": "esp32-3",
+        "pinName": "VIN",
+        "x": 541.4440468776613,
+        "y": 75.83532021367179
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 798.6209608265034,
+          "y": 10.871982548536806
+        },
+        {
+          "x": 798.6209608265034,
+          "y": 110.5462124029954
+        },
+        {
+          "x": 689.1238861568263,
+          "y": 110.5462124029954
+        },
+        {
+          "x": 689.1238861568263,
+          "y": -13.164679786328207
+        }
+      ],
+      "id": "wire-1795960380215",
+      "start": {
+        "componentId": "hc_sr04_1795959971194_2ro7usl0p",
+        "pinName": "TRIG",
+        "x": 793.6287304077327,
+        "y": 10.871982548536806
+      },
+      "end": {
+        "componentId": "esp32-3",
+        "pinName": "5",
+        "x": 669.4440468776613,
+        "y": -13.164679786328207
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 806.7318552464794,
+          "y": 10.871982548536806
+        },
+        {
+          "x": 806.7318552464794,
+          "y": 65.12520365112937
+        },
+        {
+          "x": 669.4440468776613,
+          "y": 65.12520365112937
+        }
+      ],
+      "id": "wire-1795960413907",
+      "start": {
+        "componentId": "hc_sr04_1795959971194_2ro7usl0p",
+        "pinName": "GND",
+        "x": 813.6287304077327,
+        "y": 10.871982548536806
+      },
+      "end": {
+        "componentId": "esp32-3",
+        "pinName": "GND2",
+        "x": 669.4440468776613,
+        "y": 62.83532021367179
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 702.9124066707857,
+          "y": 10.871982548536806
+        },
+        {
+          "x": 702.9124066707857,
+          "y": -26.164679786328207
+        }
+      ],
+      "id": "wire-1795960429837",
+      "start": {
+        "componentId": "hc_sr04_1795959971194_2ro7usl0p",
+        "pinName": "ECHO",
+        "x": 803.6287304077327,
+        "y": 10.871982548536806
+      },
+      "end": {
+        "componentId": "esp32-3",
+        "pinName": "18",
+        "x": 669.4440468776613,
+        "y": -26.164679786328207
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -250.7098107502271,
+          "y": 386.10996797687653
+        },
+        {
+          "x": -250.7098107502271,
+          "y": 514.9485189649349
+        },
+        {
+          "x": -9.281410348172521,
+          "y": 514.9485189649349
+        },
+        {
+          "x": -9.281410348172521,
+          "y": 483.87998486493854
+        },
+        {
+          "x": -71.41847854816513,
+          "y": 483.87998486493854
+        },
+        {
+          "x": -71.41847854816513,
+          "y": 455.4004952732753
+        },
+        {
+          "x": -89.88764038496663,
+          "y": 455.4004952732753
+        }
+      ],
+      "id": "wire-1795960503421",
+      "start": {
+        "componentId": "pro_ds18b20_1795960484739_gstzqro64",
+        "pinName": "DQ",
+        "x": -378.52509252104113,
+        "y": 362.8085674018793
+      },
+      "end": {
+        "componentId": "esp32-4",
+        "pinName": "4",
+        "x": -89.88764038496663,
+        "y": 455.28840519583343
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -261.0659887835592,
+          "y": 386.10996797687653
+        },
+        {
+          "x": -261.0659887835592,
+          "y": 522.715652489934
+        },
+        {
+          "x": -66.24038953149908,
+          "y": 522.715652489934
+        },
+        {
+          "x": -66.24038953149908,
+          "y": 504.5923409316028
+        },
+        {
+          "x": -89.88764038496663,
+          "y": 504.5923409316028
+        }
+      ],
+      "id": "wire-1795960525760",
+      "start": {
+        "componentId": "pro_ds18b20_1795960484739_gstzqro64",
+        "pinName": "VDD",
+        "x": -360.52509252104113,
+        "y": 362.8085674018793
+      },
+      "end": {
+        "componentId": "esp32-4",
+        "pinName": "3V3",
+        "x": -89.88764038496663,
+        "y": 506.28840519583343
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -298.60713415438806,
+          "y": 362.8085674018793
+        },
+        {
+          "x": -298.60713415438806,
+          "y": 489.0580738816046
+        },
+        {
+          "x": -217.88764038496663,
+          "y": 489.0580738816046
+        }
+      ],
+      "id": "wire-1795960560913",
+      "start": {
+        "componentId": "pro_ds18b20_1795960484739_gstzqro64",
+        "pinName": "GND",
+        "x": -396.52509252104113,
+        "y": 362.8085674018793
+      },
+      "end": {
+        "componentId": "esp32-4",
+        "pinName": "GND",
+        "x": -217.88764038496663,
+        "y": 493.28840519583343
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 135.93928518349023,
+          "y": 368.56205654431983
+        },
+        {
+          "x": 135.93928518349023,
+          "y": 260.8355672800298
+        },
+        {
+          "x": 396.56767905578914,
+          "y": 260.8355672800298
+        },
+        {
+          "x": 396.56767905578914,
+          "y": 503.9653478832916
+        }
+      ],
+      "id": "wire-1795960590609",
+      "start": {
+        "componentId": "bmp280_1795960031146_qm8pqudht",
+        "pinName": "VCC",
+        "x": 105.40573011973976,
+        "y": 368.56205654431983
+      },
+      "end": {
+        "componentId": "esp32-5",
+        "pinName": "3V3",
+        "x": 274.63388730584165,
+        "y": 503.9653478832916
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 355.4158273917419,
+          "y": 368.56205654431983
+        },
+        {
+          "x": 355.4158273917419,
+          "y": 490.9653478832916
+        }
+      ],
+      "id": "wire-1795960598619",
+      "start": {
+        "componentId": "bmp280_1795960031146_qm8pqudht",
+        "pinName": "GND",
+        "x": 85.10573011973976,
+        "y": 368.56205654431983
+      },
+      "end": {
+        "componentId": "esp32-5",
+        "pinName": "GND2",
+        "x": 274.63388730584165,
+        "y": 490.9653478832916
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 355.4158273917419,
+          "y": 368.56205654431983
+        },
+        {
+          "x": 355.4158273917419,
+          "y": 288.2701350560613
+        },
+        {
+          "x": 274.63388730584165,
+          "y": 288.2701350560613
+        }
+      ],
+      "id": "wire-1795960611539",
+      "start": {
+        "componentId": "bmp280_1795960031146_qm8pqudht",
+        "pinName": "SCL",
+        "x": 64.70573011973975,
+        "y": 368.56205654431983
+      },
+      "end": {
+        "componentId": "esp32-5",
+        "pinName": "22",
+        "x": 274.63388730584165,
+        "y": 338.9653478832916
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 326.2665991297085,
+          "y": 368.56205654431983
+        },
+        {
+          "x": 326.2665991297085,
+          "y": 333.70863793511336
+        },
+        {
+          "x": 274.63388730584165,
+          "y": 333.70863793511336
+        }
+      ],
+      "id": "wire-1795960621084",
+      "start": {
+        "componentId": "bmp280_1795960031146_qm8pqudht",
+        "pinName": "SDA",
+        "x": 44.40573011973976,
+        "y": 368.56205654431983
+      },
+      "end": {
+        "componentId": "esp32-5",
+        "pinName": "21",
+        "x": 274.63388730584165,
+        "y": 376.9653478832916
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 922.0420266836394,
+          "y": 387.73047533743306
+        },
+        {
+          "x": 922.0420266836394,
+          "y": 322.9746114165304
+        },
+        {
+          "x": 693.1162295321895,
+          "y": 322.9746114165304
+        },
+        {
+          "x": 693.1162295321895,
+          "y": 503.9653478832916
+        }
+      ],
+      "id": "wire-1795960652945",
+      "start": {
+        "componentId": "photoresistor_sensor_1795960060824_hikh654qh",
+        "pinName": "VCC",
+        "x": 896.0715201089985,
+        "y": 387.73047533743306
+      },
+      "end": {
+        "componentId": "esp32-6",
+        "pinName": "3V3",
+        "x": 653.0937588719011,
+        "y": 503.9653478832916
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 961.4011988254676,
+          "y": 397.73047533743306
+        },
+        {
+          "x": 961.4011988254676,
+          "y": 350.28505739249283
+        },
+        {
+          "x": 677.8545097220929,
+          "y": 350.28505739249283
+        },
+        {
+          "x": 677.8545097220929,
+          "y": 490.9653478832916
+        }
+      ],
+      "id": "wire-1795960663986",
+      "start": {
+        "componentId": "photoresistor_sensor_1795960060824_hikh654qh",
+        "pinName": "GND",
+        "x": 896.0715201089985,
+        "y": 397.73047533743306
+      },
+      "end": {
+        "componentId": "esp32-6",
+        "pinName": "GND2",
+        "x": 653.0937588719011,
+        "y": 490.9653478832916
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 852.9626633326756,
+          "y": 417.23047533743306
+        },
+        {
+          "x": 852.9626633326756,
+          "y": 537.4419371689413
+        },
+        {
+          "x": 468.2066744360282,
+          "y": 537.4419371689413
+        },
+        {
+          "x": 468.2066744360282,
+          "y": 363.9653478832916
+        }
+      ],
+      "id": "wire-1795960678795",
+      "start": {
+        "componentId": "photoresistor_sensor_1795960060824_hikh654qh",
+        "pinName": "AO",
+        "x": 896.0715201089985,
+        "y": 417.23047533743306
+      },
+      "end": {
+        "componentId": "esp32-6",
+        "pinName": "34",
+        "x": 525.0937588719011,
+        "y": 363.9653478832916
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -574.8789964367052,
+          "y": 222.14923268952228
+        },
+        {
+          "x": -574.8789964367052,
+          "y": 66.15304372385535
+        },
+        {
+          "x": -465.8191334180042,
+          "y": 66.15304372385535
+        },
+        {
+          "x": -465.8191334180042,
+          "y": 7.362961315336887
+        },
+        {
+          "x": -415.78577347798455,
+          "y": 7.362961315336887
+        }
+      ],
+      "id": "wire-1796006152523",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "EN1",
+        "x": -579.4421276837014,
+        "y": 222.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "25",
+        "x": -415.78577347798455,
+        "y": 10.402478022524704
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -622.5926865073868,
+          "y": 230.14923268952228
+        },
+        {
+          "x": -622.5926865073868,
+          "y": 159.02433332571786
+        },
+        {
+          "x": -451.334620360833,
+          "y": 159.02433332571786
+        },
+        {
+          "x": -451.334620360833,
+          "y": 32.07183653051131
+        },
+        {
+          "x": -447.9264996414986,
+          "y": 32.07183653051131
+        },
+        {
+          "x": -447.9264996414986,
+          "y": 20.9954441926745
+        },
+        {
+          "x": -415.78577347798455,
+          "y": 20.9954441926745
+        }
+      ],
+      "id": "wire-1796006177100",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "IN1",
+        "x": -579.4421276837014,
+        "y": 230.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "26",
+        "x": -415.78577347798455,
+        "y": 23.402478022524704
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -636.2251693847244,
+          "y": 270.14923268952225
+        },
+        {
+          "x": -636.2251693847244,
+          "y": 101.9383112768666
+        },
+        {
+          "x": -440.25822802299615,
+          "y": 101.9383112768666
+        },
+        {
+          "x": -440.25822802299615,
+          "y": 56.78071174568574
+        },
+        {
+          "x": -434.294016764161,
+          "y": 56.78071174568574
+        },
+        {
+          "x": -434.294016764161,
+          "y": 34.62792707001212
+        },
+        {
+          "x": -415.78577347798455,
+          "y": 34.62792707001212
+        }
+      ],
+      "id": "wire-1796006216568",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "IN2",
+        "x": -579.4421276837014,
+        "y": 270.14923268952225
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "27",
+        "x": -415.78577347798455,
+        "y": 35.402478022524704
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -629.4089279460555,
+          "y": 278.14923268952225
+        },
+        {
+          "x": -629.4089279460555,
+          "y": 285.97683012092443
+        },
+        {
+          "x": -601.2919320115468,
+          "y": 285.97683012092443
+        },
+        {
+          "x": -601.2919320115468,
+          "y": 127.49921667187462
+        },
+        {
+          "x": -506.71658205001705,
+          "y": 127.49921667187462
+        },
+        {
+          "x": -506.71658205001705,
+          "y": 122.38703559287302
+        },
+        {
+          "x": -415.78577347798455,
+          "y": 122.38703559287302
+        }
+      ],
+      "id": "wire-1796006250985",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "VCC2",
+        "x": -579.4421276837014,
+        "y": 278.14923268952225
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "VIN",
+        "x": -415.78577347798455,
+        "y": 99.4024780225247
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -441.96228838266336,
+          "y": 222.14923268952228
+        },
+        {
+          "x": -441.96228838266336,
+          "y": 99.4024780225247
+        }
+      ],
+      "id": "wire-1796006271198",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "VCC1",
+        "x": -479.4421276837014,
+        "y": 222.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "VIN",
+        "x": -415.78577347798455,
+        "y": 99.4024780225247
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -513.424714309697,
+          "y": -37.27691809928545
+        },
+        {
+          "x": -513.424714309697,
+          "y": 78.77430242557317
+        }
+      ],
+      "id": "wire-ea1ec57f-bae1-44e1-b4ce-5f8ab02ca1f4",
+      "start": {
+        "componentId": "gas_sensor_1795959936490_xzog0m7jj",
+        "pinName": "GND",
+        "x": -555.935047954683,
+        "y": -37.27691809928545
+      },
+      "end": {
+        "componentId": "junction_f6ec1445-5bb5-488a-93d1-a0e6371889be",
+        "pinName": "J",
+        "x": -489.675978453345,
+        "y": 78.77430242557317
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -415.78577347798455,
+          "y": 78.77430242557317
+        }
+      ],
+      "id": "wire-d8a6bb8c-8cbb-4bf0-987e-dc66fbd394a8",
+      "start": {
+        "componentId": "junction_f6ec1445-5bb5-488a-93d1-a0e6371889be",
+        "pinName": "J",
+        "x": -489.675978453345,
+        "y": 78.77430242557317
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND",
+        "x": -415.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -629.4089279460555,
+          "y": 246.14923268952228
+        },
+        {
+          "x": -629.4089279460555,
+          "y": 243.37532112924438
+        },
+        {
+          "x": -603.8480225510475,
+          "y": 243.37532112924438
+        },
+        {
+          "x": -603.8480225510475,
+          "y": 78.08146624152577
+        },
+        {
+          "x": -415.78577347798455,
+          "y": 78.08146624152577
+        }
+      ],
+      "id": "wire-1796006327924",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "GND.1",
+        "x": -579.4421276837014,
+        "y": 246.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND",
+        "x": -415.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -636.2251693847244,
+          "y": 254.14923268952228
+        },
+        {
+          "x": -636.2251693847244,
+          "y": 72.11725498269055
+        },
+        {
+          "x": -415.78577347798455,
+          "y": 72.11725498269055
+        }
+      ],
+      "id": "wire-1796006353391",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "GND.2",
+        "x": -579.4421276837014,
+        "y": 254.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND",
+        "x": -415.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -429.18183568515934,
+          "y": 246.14923268952228
+        },
+        {
+          "x": -429.18183568515934,
+          "y": 86.4024780225247
+        }
+      ],
+      "id": "wire-1796006379284",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "GND.4",
+        "x": -479.4421276837014,
+        "y": 246.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND",
+        "x": -415.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -447.074469461665,
+          "y": 254.14923268952228
+        },
+        {
+          "x": -447.074469461665,
+          "y": 86.4024780225247
+        }
+      ],
+      "id": "wire-1796006393344",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "GND.3",
+        "x": -479.4421276837014,
+        "y": 254.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND",
+        "x": -415.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -247.69940738060237,
+          "y": 278.14923268952225
+        },
+        {
+          "x": -247.69940738060237,
+          "y": 84.89770768019457
+        },
+        {
+          "x": -287.78577347798455,
+          "y": 84.89770768019457
+        }
+      ],
+      "id": "wire-1796006458364",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "EN2",
+        "x": -479.4421276837014,
+        "y": 278.14923268952225
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND2",
+        "x": -287.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -255.36767899910475,
+          "y": 270.14923268952225
+        },
+        {
+          "x": -255.36767899910475,
+          "y": 86.4024780225247
+        }
+      ],
+      "id": "wire-1796006472360",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "IN3",
+        "x": -479.4421276837014,
+        "y": 270.14923268952225
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND2",
+        "x": -287.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -234.06692450326474,
+          "y": 230.14923268952228
+        },
+        {
+          "x": -234.06692450326474,
+          "y": 86.4024780225247
+        }
+      ],
+      "id": "wire-1796006483276",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "IN4",
+        "x": -479.4421276837014,
+        "y": 230.14923268952228
+      },
+      "end": {
+        "componentId": "esp32",
+        "pinName": "GND2",
+        "x": -287.78577347798455,
+        "y": 86.4024780225247
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -655.9453448616686,
+          "y": 238.14923268952228
+        },
+        {
+          "x": -655.9453448616686,
+          "y": 374.2679231595426
+        }
+      ],
+      "id": "wire-1796006607609",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "OUT1",
+        "x": -579.4421276837014,
+        "y": 238.14923268952228
+      },
+      "end": {
+        "componentId": "pro_dc_motor_1796006535337_utficlnxa",
+        "pinName": "+",
+        "x": -544.7112158992577,
+        "y": 374.2679231595426
+      },
+      "color": "#cc0000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": -516.0832441975106,
+          "y": 262.14923268952225
+        },
+        {
+          "x": -516.0832441975106,
+          "y": 374.2679231595426
+        }
+      ],
+      "id": "wire-1796006614675",
+      "start": {
+        "componentId": "motor_driver_l293d_1796005999988_ksflj1xqc",
+        "pinName": "OUT2",
+        "x": -579.4421276837014,
+        "y": 262.14923268952225
+      },
+      "end": {
+        "componentId": "pro_dc_motor_1796006535337_utficlnxa",
+        "pinName": "-",
+        "x": -512.7112158992577,
+        "y": 374.2679231595426
+      },
+      "color": "#000000",
+      "autoRouted": false
+    },
+    {
+      "waypoints": [
+        {
+          "x": 416.3356220268103,
+          "y": 62.83532021367179
+        }
+      ],
+      "id": "wire-1796008489048",
+      "start": {
+        "componentId": "buzzer_1796008401054_wqwfryzys",
+        "pinName": "1",
+        "x": 416.3356220268103,
+        "y": 22.281824049213526
+      },
+      "end": {
+        "componentId": "esp32-3",
+        "pinName": "GND",
+        "x": 541.4440468776613,
+        "y": 62.83532021367179
+      },
+      "color": "#000000",
+      "autoRouted": true
+    },
+    {
+      "waypoints": [
+        {
+          "x": 514.1230545204048,
+          "y": 22.281824049213526
+        },
+        {
+          "x": 514.1230545204048,
+          "y": 0.8682265149319062
+        },
+        {
+          "x": 519.950720225179,
+          "y": 0.8682265149319062
+        },
+        {
+          "x": 519.950720225179,
+          "y": -12.729660129540973
+        },
+        {
+          "x": 541.4440468776613,
+          "y": -12.729660129540973
+        }
+      ],
+      "id": "wire-1796008501687",
+      "start": {
+        "componentId": "buzzer_1796008401054_wqwfryzys",
+        "pinName": "2",
+        "x": 426.3356220268103,
+        "y": 22.281824049213526
+      },
+      "end": {
+        "componentId": "esp32-3",
+        "pinName": "25",
+        "x": 541.4440468776613,
+        "y": -13.164679786328207
+      },
+      "color": "#22c55e",
+      "autoRouted": false
+    }
+  ],
+  "activeBoardId": "esp32-3"
+}
